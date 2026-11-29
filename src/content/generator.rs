@@ -24,7 +24,10 @@ pub fn assemble_shift<R: Rng + ?Sized>(
         for idx in 0..count {
             let tpl = &pool[idx % pool.len()];
             let uid = 10_000 + shift_number * 100 + idx as u32;
-            queue.push(build_call_from_template(tpl, uid));
+            queue.push(
+                build_call_from_template(tpl, uid)
+                    .expect("embedded scenario template must parse cleanly"),
+            );
         }
     }
 

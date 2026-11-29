@@ -1,6 +1,8 @@
 pub mod generator;
 pub mod scenarios;
 
+pub use scenarios::load_embedded_packs;
+
 use crate::sim::models::{ActiveCall, Rank, ZabbixProblem};
 use rand::{SeedableRng, rngs::StdRng};
 
@@ -19,11 +21,11 @@ pub fn build_shift_queue(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::models::{DialogueEffect, GroundTruthFault};
+    use crate::sim::models::{AccessNmsState, AccessTopology, DialogueEffect, GroundTruthFault};
 
     #[test]
     fn embedded_packs_load_and_generate_deterministic_shift() {
-        let packs = scenarios::load_embedded_packs().unwrap();
+        let packs = load_embedded_packs().unwrap();
         assert_eq!(packs.len(), 4);
         assert_eq!(packs[0].rank, Rank::Trainee);
         assert_eq!(packs[1].rank, Rank::Tier1);
@@ -33,7 +35,7 @@ mod tests {
         for pack in &packs {
             assert!(!pack.cases.is_empty());
             for (i, tpl) in pack.cases.iter().enumerate() {
-                let call = scenarios::build_call_from_template(tpl, 5000 + i as u32);
+                let call = scenarios::build_call_from_template(tpl, 5000 + i as u32).unwrap();
                 assert!(!call.call_id.is_empty());
                 assert!(!call.transcript.is_empty());
             }
@@ -50,7 +52,7 @@ mod tests {
 
     #[test]
     fn generated_calls_cover_all_dialogue_effects_and_rank2_faults() {
-        let packs = scenarios::load_embedded_packs().unwrap();
+        let packs = load_embedded_packs().unwrap();
         let rank2_pack = packs
             .iter()
             .find(|p| p.rank == Rank::Tier1)
@@ -60,7 +62,7 @@ mod tests {
             .cases
             .iter()
             .enumerate()
-            .map(|(i, tpl)| scenarios::build_call_from_template(tpl, 2000 + i as u32))
+            .map(|(i, tpl)| scenarios::build_call_from_template(tpl, 2000 + i as u32).unwrap())
             .collect();
 
         assert!(
@@ -108,5 +110,52 @@ mod tests {
                 "missing DialogueEffect::{expected:?} in available_options"
             );
         }
+    }
+
+    #[test]
+    fn dedicated_fiber_and_bgp_ptp_topologies_and_validation_work_correctly() {
+        let packs = load_embedded_packs().unwrap();
+        let noc_pack = packs
+            .iter()
+            .find(|p| p.rank == Rank::NocEnterprise)
+            .expect("Rank::NocEnterprise pack must exist");
+
+        let tic_tpl = noc_pack
+            .cases
+            .iter()
+            .find(|c| c.id == "r4_tic_intl_loss")
+            .expect("r4_tic_intl_loss template must exist");
+        let tic_call = scenarios::build_call_from_template(tic_tpl, 7001).unwrap();
+        assert!(matches!(
+            tic_call.subscriber.topology,
+            AccessTopology::Fiber { .. }
+        ));
+        assert!(matches!(
+            tic_call.nms,
+            AccessNmsState::Fiber { ont_rx_dbm, .. } if (ont_rx_dbm - (-16.5)).abs() < f32::EPSILON
+        ));
+
+        let bgp_tpl = noc_pack
+            .cases
+            .iter()
+            .find(|c| c.id == "r4_bgp_active_loop")
+            .expect("r4_bgp_active_loop template must exist");
+        let bgp_call = scenarios::build_call_from_template(bgp_tpl, 7002).unwrap();
+        assert!(matches!(
+            bgp_call.subscriber.topology,
+            AccessTopology::EnterprisePtP { .. }
+        ));
+        assert!(matches!(
+            bgp_call.nms,
+            AccessNmsState::PtP { ccq_rx_pct, .. } if ccq_rx_pct >= 90
+        ));
+
+        let mut bad_truth = tic_tpl.clone();
+        bad_truth.truth = "NonExistentFault".into();
+        assert!(scenarios::build_call_from_template(&bad_truth, 7003).is_err());
+
+        let mut bad_status = tic_tpl.clone();
+        bad_status.status = "UnknownStatus".into();
+        assert!(scenarios::build_call_from_template(&bad_status, 7004).is_err());
     }
 }

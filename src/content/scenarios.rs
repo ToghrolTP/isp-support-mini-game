@@ -52,48 +52,57 @@ pub struct CaseTemplate {
     pub ont_down_cause: Option<OntDownCause>,
 }
 
-fn parse_status(s: &str) -> AccountStatus {
+fn parse_status(s: &str) -> Result<AccountStatus, String> {
     match s {
-        "FupThrottled" => AccountStatus::FupThrottled,
-        "ExpiredWalledGarden" => AccountStatus::ExpiredWalledGarden,
-        "PortReleasePending" => AccountStatus::PortReleasePending { hours_elapsed: 30 },
-        "RanjePending" => AccountStatus::RanjePending,
-        _ => AccountStatus::Active,
+        "Active" => Ok(AccountStatus::Active),
+        "FupThrottled" => Ok(AccountStatus::FupThrottled),
+        "ExpiredWalledGarden" => Ok(AccountStatus::ExpiredWalledGarden),
+        "PortReleasePending" => Ok(AccountStatus::PortReleasePending { hours_elapsed: 30 }),
+        "RanjePending" => Ok(AccountStatus::RanjePending),
+        other => Err(format!(
+            "Unknown account status in scenario template: {other}"
+        )),
     }
 }
 
-fn parse_truth(s: &str, zbx_id: Option<String>) -> GroundTruthFault {
+fn parse_truth(s: &str, zbx_id: Option<String>) -> Result<GroundTruthFault, String> {
     match s {
-        "WrongPppoePassword" => GroundTruthFault::WrongPppoePassword,
-        "GhostSessionLock" => GroundTruthFault::GhostSessionLock,
-        "QuotaExhaustedWalledGarden" => GroundTruthFault::QuotaExhaustedWalledGarden,
-        "HomeSplitterOrPosNoise" => GroundTruthFault::HomeSplitterOrPosNoise,
-        "DeadLandline20117" => GroundTruthFault::DeadLandline20117,
-        "Wifi24GhzOrVpnBottleneck" => GroundTruthFault::Wifi24GhzOrVpnBottleneck,
-        "FiberPatchCordLooseOrBent" => GroundTruthFault::FiberPatchCordLooseOrBent,
-        "FiberCustomerPowerOutageDyingGasp" => GroundTruthFault::FiberCustomerPowerOutageDyingGasp,
-        "FiberDropCutOutside" => GroundTruthFault::FiberDropCutOutside,
-        "TdLteBadPlacement" => GroundTruthFault::TdLteBadPlacement,
-        "TdLteSectorCongestion" => GroundTruthFault::TdLteSectorCongestion,
-        "Mtu1500Fragmentation" => GroundTruthFault::Mtu1500Fragmentation,
-        "CgnatRemoteAccessMismatch" => GroundTruthFault::CgnatRemoteAccessMismatch,
-        "PortReleaseSlaDelay" => GroundTruthFault::PortReleaseSlaDelay,
-        "UnstableCopperNoisyForFastPath" => GroundTruthFault::UnstableCopperNoisyForFastPath,
-        "VoipSipAlgOneWayAudio" => GroundTruthFault::VoipSipAlgOneWayAudio,
-        "VoipAuth403OrTimeout408" => GroundTruthFault::VoipAuth403OrTimeout408,
-        "MokhaberatMdfJumperFault" => GroundTruthFault::MokhaberatMdfJumperFault,
-        "RegionalZabbixOutage" => GroundTruthFault::RegionalZabbixOutage {
+        "WrongPppoePassword" => Ok(GroundTruthFault::WrongPppoePassword),
+        "GhostSessionLock" => Ok(GroundTruthFault::GhostSessionLock),
+        "QuotaExhaustedWalledGarden" => Ok(GroundTruthFault::QuotaExhaustedWalledGarden),
+        "HomeSplitterOrPosNoise" => Ok(GroundTruthFault::HomeSplitterOrPosNoise),
+        "DeadLandline20117" => Ok(GroundTruthFault::DeadLandline20117),
+        "Wifi24GhzOrVpnBottleneck" => Ok(GroundTruthFault::Wifi24GhzOrVpnBottleneck),
+        "FiberPatchCordLooseOrBent" => Ok(GroundTruthFault::FiberPatchCordLooseOrBent),
+        "FiberCustomerPowerOutageDyingGasp" => {
+            Ok(GroundTruthFault::FiberCustomerPowerOutageDyingGasp)
+        }
+        "FiberDropCutOutside" => Ok(GroundTruthFault::FiberDropCutOutside),
+        "TdLteBadPlacement" => Ok(GroundTruthFault::TdLteBadPlacement),
+        "TdLteSectorCongestion" => Ok(GroundTruthFault::TdLteSectorCongestion),
+        "Mtu1500Fragmentation" => Ok(GroundTruthFault::Mtu1500Fragmentation),
+        "CgnatRemoteAccessMismatch" => Ok(GroundTruthFault::CgnatRemoteAccessMismatch),
+        "PortReleaseSlaDelay" => Ok(GroundTruthFault::PortReleaseSlaDelay),
+        "UnstableCopperNoisyForFastPath" => Ok(GroundTruthFault::UnstableCopperNoisyForFastPath),
+        "VoipSipAlgOneWayAudio" => Ok(GroundTruthFault::VoipSipAlgOneWayAudio),
+        "VoipAuth403OrTimeout408" => Ok(GroundTruthFault::VoipAuth403OrTimeout408),
+        "MokhaberatMdfJumperFault" => Ok(GroundTruthFault::MokhaberatMdfJumperFault),
+        "RegionalZabbixOutage" => Ok(GroundTruthFault::RegionalZabbixOutage {
             problem_id: zbx_id.unwrap_or_else(|| "ZBX-PARDIS-01".into()),
-        },
-        "TicInternationalTransitLoss" => GroundTruthFault::TicInternationalTransitLoss,
-        "PtPAlignmentOrNv2Mismatch" => GroundTruthFault::PtPAlignmentOrNv2Mismatch,
-        _ => GroundTruthFault::BgpPeerMisconfigOrDown,
+        }),
+        "TicInternationalTransitLoss" => Ok(GroundTruthFault::TicInternationalTransitLoss),
+        "PtPAlignmentOrNv2Mismatch" => Ok(GroundTruthFault::PtPAlignmentOrNv2Mismatch),
+        "BgpPeerMisconfigOrDown" => Ok(GroundTruthFault::BgpPeerMisconfigOrDown),
+        other => Err(format!(
+            "Unknown ground truth fault in scenario template: {other}"
+        )),
     }
 }
 
 /// Instantiates a playable `ActiveCall` from an authored `CaseTemplate` and unique subscriber ID.
-pub fn build_call_from_template(tpl: &CaseTemplate, uid: u32) -> ActiveCall {
-    let truth = parse_truth(&tpl.truth, tpl.zabbix_problem_id.clone());
+pub fn build_call_from_template(tpl: &CaseTemplate, uid: u32) -> Result<ActiveCall, String> {
+    let truth = parse_truth(&tpl.truth, tpl.zabbix_problem_id.clone())?;
+    let status = parse_status(&tpl.status)?;
     let topology = match tpl.service_tech {
         ServiceTech::SabaFiber => AccessTopology::Fiber {
             olt_host: tpl.center.clone(),
@@ -101,6 +110,14 @@ pub fn build_call_from_template(tpl: &CaseTemplate, uid: u32) -> ActiveCall {
             ont_id: tpl.cabinet.parse().unwrap_or(1),
             ont_sn: tpl.pair.clone(),
         },
+        ServiceTech::DedicatedSla if tpl.ont_rx_dbm.is_some() || tpl.ont_down_cause.is_some() => {
+            AccessTopology::Fiber {
+                olt_host: tpl.center.clone(),
+                fsp: tpl.mdf.clone(),
+                ont_id: tpl.cabinet.parse().unwrap_or(1),
+                ont_sn: tpl.pair.clone(),
+            }
+        }
         ServiceTech::TdLte => AccessTopology::TdLte {
             cell_id: tpl.center.clone(),
             sector: tpl.cabinet.clone(),
@@ -147,15 +164,29 @@ pub fn build_call_from_template(tpl: &CaseTemplate, uid: u32) -> ActiveCall {
             sinr_db: -1,
             sector_load_pct: 62,
         },
-        AccessTopology::EnterprisePtP { .. } => AccessNmsState::PtP {
-            ch0_dbm: -56,
-            ch1_dbm: -74,
-            noise_floor_dbm: -99,
-            ccq_tx_pct: 95,
-            ccq_rx_pct: 44,
-            nv2_cell_radius_km: 5,
-            actual_distance_km: 14,
-        },
+        AccessTopology::EnterprisePtP { .. } => {
+            if truth == GroundTruthFault::PtPAlignmentOrNv2Mismatch {
+                AccessNmsState::PtP {
+                    ch0_dbm: -56,
+                    ch1_dbm: -74,
+                    noise_floor_dbm: -99,
+                    ccq_tx_pct: 95,
+                    ccq_rx_pct: 44,
+                    nv2_cell_radius_km: 5,
+                    actual_distance_km: 14,
+                }
+            } else {
+                AccessNmsState::PtP {
+                    ch0_dbm: -56,
+                    ch1_dbm: -57,
+                    noise_floor_dbm: -102,
+                    ccq_tx_pct: 98,
+                    ccq_rx_pct: 98,
+                    nv2_cell_radius_km: 15,
+                    actual_distance_km: 14,
+                }
+            }
+        }
         AccessTopology::Copper { .. } => AccessNmsState::Copper {
             oper_up: truth != GroundTruthFault::DeadLandline20117,
             standard: if tpl.service_tech == ServiceTech::Vdsl2 {
@@ -253,12 +284,20 @@ pub fn build_call_from_template(tpl: &CaseTemplate, uid: u32) -> ActiveCall {
             label: "Ask modem LEDs & landline dialtone".into(),
             required_skill: None,
             action_effect: DialogueEffect::AskLedsAndDialtone,
-            customer_reply: match truth {
+            customer_reply: match &truth {
                 GroundTruthFault::DeadLandline20117 => {
                     "Picked up the handset—totally silent, zero dialtone, DSL LED is off.".into()
                 }
                 GroundTruthFault::FiberCustomerPowerOutageDyingGasp => {
                     "Oh wait... the ONT power brick fell out behind the shelf!".into()
+                }
+                GroundTruthFault::FiberPatchCordLooseOrBent
+                | GroundTruthFault::FiberDropCutOutside
+                | GroundTruthFault::RegionalZabbixOutage { .. } => {
+                    "Power is on, but the red LOS light is blinking on the SabaFiber ONT!".into()
+                }
+                _ if tpl.service_tech == ServiceTech::TdLte => {
+                    "Power and LTE mode lights are on, but the signal bars on the TD-LTE modem are red and weak.".into()
                 }
                 _ => "Power and DSL/PON lights are on; landline has normal dialtone.".into(),
             },
@@ -331,7 +370,7 @@ pub fn build_call_from_template(tpl: &CaseTemplate, uid: u32) -> ActiveCall {
         },
     ];
 
-    ActiveCall {
+    Ok(ActiveCall {
         call_id: format!("{}-{uid}", tpl.id),
         dnis: tpl.dnis.clone(),
         caller_id: tpl.caller_id.clone(),
@@ -355,7 +394,7 @@ pub fn build_call_from_template(tpl: &CaseTemplate, uid: u32) -> ActiveCall {
             city_region: tpl.city_region.clone(),
             service_tech: tpl.service_tech,
             plan_name: tpl.plan_name.clone(),
-            status: parse_status(&tpl.status),
+            status,
             intl_gb_left: tpl.intl_gb_left,
             dom_gb_left: tpl.dom_gb_left,
             days_left: tpl.days_left,
@@ -414,7 +453,7 @@ pub fn build_call_from_template(tpl: &CaseTemplate, uid: u32) -> ActiveCall {
         remote_fix_applied: false,
         linked_zabbix_id: None,
         auth_violation_recorded: false,
-    }
+    })
 }
 
 /// Loads and parses all 4 embedded Sabanet TOML scenario packs at compile time.
@@ -428,6 +467,10 @@ pub fn load_embedded_packs() -> Result<Vec<ScenarioPack>, String> {
     let mut packs = Vec::with_capacity(raw_files.len());
     for raw in raw_files {
         let pack: ScenarioPack = toml::from_str(raw).map_err(|e| e.to_string())?;
+        for tpl in &pack.cases {
+            parse_truth(&tpl.truth, tpl.zabbix_problem_id.clone())?;
+            parse_status(&tpl.status)?;
+        }
         packs.push(pack);
     }
     Ok(packs)
