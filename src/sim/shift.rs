@@ -121,6 +121,23 @@ impl ShiftEngine {
             .ok_or(ActionError::InvalidCtiTransition(cti))
     }
 
+    fn active_call_in_talk_or_hold(&mut self) -> Result<&mut ActiveCall, ActionError> {
+        if !matches!(self.cti, CtiState::Talking | CtiState::Hold) {
+            return Err(ActionError::InvalidCtiTransition(self.cti));
+        }
+        self.active_call_mut()
+    }
+
+    fn active_call_in_call_or_acw(&mut self) -> Result<&mut ActiveCall, ActionError> {
+        if !matches!(
+            self.cti,
+            CtiState::Talking | CtiState::Hold | CtiState::AcwWrapUp
+        ) {
+            return Err(ActionError::InvalidCtiTransition(self.cti));
+        }
+        self.active_call_mut()
+    }
+
     fn finalize_shift_end(&mut self, events: &mut Vec<SimEvent>) {
         if self.kpis.calls_handled > 0 {
             if let Some(next_rank) = self.profile.eligible_promotion(&self.kpis) {
@@ -208,6 +225,9 @@ impl ShiftEngine {
                 if kind == BreakKind::Tea {
                     self.profile.nerves = (self.profile.nerves + 25).min(100);
                     self.shift_elapsed_secs += 300;
+                    for z in &mut self.zabbix {
+                        z.duration_mins += 5;
+                    }
                 }
             }
             SimAction::EndBreak => {
@@ -224,6 +244,11 @@ impl ShiftEngine {
                 let opt = call.available_options.get(idx).cloned().ok_or_else(|| {
                     ActionError::ActionNotApplicable("Invalid dialogue index".into())
                 })?;
+                if call.used_options.contains(&opt.id) {
+                    return Err(ActionError::ActionNotApplicable(
+                        "Dialogue option already used on this call".into(),
+                    ));
+                }
                 if let Some((skill, min_lvl)) = opt.required_skill {
                     let actual = match skill {
                         Skill::Tech => self.profile.stats.tech,
@@ -252,44 +277,45 @@ impl ShiftEngine {
                 }
             }
             SimAction::InspectLineMetrics => {
-                if let Some(call) = &mut self.active_call {
-                    call.evidence.insert(EvidenceTag::LineMetricsInspected);
-                }
+                let call = self.active_call_in_call_or_acw()?;
+                call.evidence.insert(EvidenceTag::LineMetricsInspected);
             }
             SimAction::InspectOpticalMetrics => {
-                if let Some(call) = &mut self.active_call {
-                    call.evidence.insert(EvidenceTag::OpticalMetricsChecked);
-                }
+                let call = self.active_call_in_call_or_acw()?;
+                call.evidence.insert(EvidenceTag::OpticalMetricsChecked);
             }
             SimAction::IbsngKillSession => {
-                let call = self.active_call_mut()?;
+                let call = self.active_call_in_talk_or_hold()?;
                 let msg = ibsng_kill_session(call)?;
                 events.push(SimEvent::TelemetryUpdated(msg));
             }
             SimAction::IbsngClearGhostLock => {
-                let call = self.active_call_mut()?;
+                let call = self.active_call_in_talk_or_hold()?;
                 let msg = ibsng_clear_ghost_lock(call)?;
                 events.push(SimEvent::TelemetryUpdated(msg));
             }
             SimAction::IbsngClearMacBind => {
                 let rank = self.profile.rank;
-                let call = self.active_call_mut()?;
+                let call = self.active_call_in_talk_or_hold()?;
                 let msg = ibsng_clear_mac_bind(call, rank)?;
                 events.push(SimEvent::TelemetryUpdated(msg));
             }
             SimAction::NmsPortReset => {
                 let rank = self.profile.rank;
-                let call = self.active_call_mut()?;
+                let call = self.active_call_in_talk_or_hold()?;
                 let msg = nms_port_reset(call, rank)?;
                 events.push(SimEvent::TelemetryUpdated(msg));
             }
             SimAction::NmsSwitchProfile(profile) => {
                 let rank = self.profile.rank;
-                let call = self.active_call_mut()?;
+                let call = self.active_call_in_talk_or_hold()?;
                 let msg = nms_switch_profile(call, rank, profile)?;
                 events.push(SimEvent::TelemetryUpdated(msg));
             }
             SimAction::Tr069Ping => {
+                if !matches!(self.cti, CtiState::Talking | CtiState::Hold) {
+                    return Err(ActionError::InvalidCtiTransition(self.cti));
+                }
                 let rank = self.profile.rank;
                 let cti = self.cti;
                 let call = self
@@ -301,7 +327,7 @@ impl ShiftEngine {
             }
             SimAction::Tr069Reboot => {
                 let rank = self.profile.rank;
-                let call = self.active_call_mut()?;
+                let call = self.active_call_in_talk_or_hold()?;
                 let msg = tr069_reboot(call, rank)?;
                 events.push(SimEvent::TelemetryUpdated(msg));
             }
@@ -315,7 +341,18 @@ impl ShiftEngine {
                 }
             }
             SimAction::LinkZabbixIncident(id) => {
-                let call = self.active_call_mut()?;
+                if !matches!(
+                    self.cti,
+                    CtiState::Talking | CtiState::Hold | CtiState::AcwWrapUp
+                ) {
+                    return Err(ActionError::InvalidCtiTransition(self.cti));
+                }
+                if !self.zabbix.iter().any(|z| z.id == id) {
+                    return Err(ActionError::ActionNotApplicable(format!(
+                        "Unknown Zabbix problem ID: {id}"
+                    )));
+                }
+                let call = self.active_call_in_call_or_acw()?;
                 call.linked_zabbix_id = Some(id.clone());
                 call.evidence.insert(EvidenceTag::ZabbixOutageChecked);
                 events.push(SimEvent::ZabbixAlert(format!("Linked ticket to {id}")));
@@ -655,6 +692,7 @@ mod tests {
         assert_eq!(engine.cti, CtiState::Break(BreakKind::Tea));
         assert_eq!(engine.profile.nerves, 75);
         assert_eq!(engine.shift_elapsed_secs, 750);
+        assert_eq!(engine.zabbix[0].duration_mins, 10);
 
         let evs = engine.apply(SimAction::EndBreak).unwrap();
         assert_eq!(engine.cti, CtiState::ShiftEnded);
@@ -818,5 +856,122 @@ mod tests {
             .unwrap();
         assert_eq!(engine.cti, CtiState::ShiftEnded);
         assert!(evs.iter().any(|e| matches!(e, SimEvent::ShiftFinished)));
+    }
+
+    #[test]
+    fn rejects_duplicate_dialogue_selection() {
+        let mut profile = AgentProfile::new();
+        profile.stats.empathy = 4;
+        let mut engine =
+            ShiftEngine::new(profile, vec![make_simple_call("CALL-1")], vec![], vec![]);
+        engine.apply(SimAction::Tick { paused: false }).unwrap();
+        engine.apply(SimAction::Answer).unwrap();
+
+        engine.apply(SimAction::SelectDialogue(1)).unwrap();
+        let err = engine.apply(SimAction::SelectDialogue(1)).unwrap_err();
+        assert_eq!(
+            err,
+            ActionError::ActionNotApplicable("Dialogue option already used on this call".into())
+        );
+    }
+
+    #[test]
+    fn rejects_portal_and_inspection_actions_while_ringing_and_allows_link_in_acw() {
+        let mut profile = AgentProfile::new();
+        profile.rank = Rank::Tier2;
+        let zbx = ZabbixProblem {
+            id: "ZBX-55".into(),
+            severity: ZabbixSeverity::High,
+            host: "bras-teh01".into(),
+            problem: "PPP Auth Timeout".into(),
+            duration_mins: 2,
+            acked: false,
+            matches_region: Some("Tehran".into()),
+        };
+        let mut engine =
+            ShiftEngine::new(profile, vec![make_simple_call("CALL-1")], vec![zbx], vec![]);
+        engine.apply(SimAction::Tick { paused: false }).unwrap();
+        assert_eq!(engine.cti, CtiState::Ringing);
+
+        assert_eq!(
+            engine.apply(SimAction::IbsngClearGhostLock).unwrap_err(),
+            ActionError::InvalidCtiTransition(CtiState::Ringing)
+        );
+        assert_eq!(
+            engine.apply(SimAction::NmsPortReset).unwrap_err(),
+            ActionError::InvalidCtiTransition(CtiState::Ringing)
+        );
+        assert_eq!(
+            engine.apply(SimAction::Tr069Ping).unwrap_err(),
+            ActionError::InvalidCtiTransition(CtiState::Ringing)
+        );
+        assert_eq!(
+            engine.apply(SimAction::InspectLineMetrics).unwrap_err(),
+            ActionError::InvalidCtiTransition(CtiState::Ringing)
+        );
+        assert_eq!(
+            engine
+                .apply(SimAction::LinkZabbixIncident("ZBX-55".into()))
+                .unwrap_err(),
+            ActionError::InvalidCtiTransition(CtiState::Ringing)
+        );
+
+        engine.apply(SimAction::Answer).unwrap();
+        engine.apply(SimAction::Hangup).unwrap();
+        assert_eq!(engine.cti, CtiState::AcwWrapUp);
+
+        assert_eq!(
+            engine.apply(SimAction::IbsngClearGhostLock).unwrap_err(),
+            ActionError::InvalidCtiTransition(CtiState::AcwWrapUp)
+        );
+        engine
+            .apply(SimAction::LinkZabbixIncident("ZBX-55".into()))
+            .unwrap();
+        assert_eq!(
+            engine
+                .active_call
+                .as_ref()
+                .unwrap()
+                .linked_zabbix_id
+                .as_deref(),
+            Some("ZBX-55")
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_zabbix_problem_id_on_link() {
+        let zbx = ZabbixProblem {
+            id: "ZBX-100".into(),
+            severity: ZabbixSeverity::High,
+            host: "olt-teh01".into(),
+            problem: "OLT Flap".into(),
+            duration_mins: 3,
+            acked: false,
+            matches_region: Some("Tehran".into()),
+        };
+        let mut engine = ShiftEngine::new(
+            AgentProfile::new(),
+            vec![make_simple_call("CALL-1")],
+            vec![zbx],
+            vec![],
+        );
+        engine.apply(SimAction::Tick { paused: false }).unwrap();
+        engine.apply(SimAction::Answer).unwrap();
+
+        let err = engine
+            .apply(SimAction::LinkZabbixIncident("ZBX-999".into()))
+            .unwrap_err();
+        assert_eq!(
+            err,
+            ActionError::ActionNotApplicable("Unknown Zabbix problem ID: ZBX-999".into())
+        );
+        assert!(
+            engine
+                .active_call
+                .as_ref()
+                .unwrap()
+                .linked_zabbix_id
+                .is_none()
+        );
     }
 }
