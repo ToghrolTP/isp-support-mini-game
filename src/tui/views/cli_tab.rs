@@ -25,7 +25,7 @@ pub fn render_cli_tab(
         .last_cli_output
         .iter()
         .rev()
-        .take(18)
+        .take(14)
         .rev()
         .map(|l| Line::from(l.as_str()))
         .collect();

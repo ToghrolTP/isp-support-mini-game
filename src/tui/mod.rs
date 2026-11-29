@@ -87,19 +87,17 @@ pub fn handle_key_event(
         match key.code {
             KeyCode::Char('q') => return true,
             KeyCode::Char('1') => {
-                update_banner(ui, engine.apply(SimAction::SpendSkillPoint(Skill::Tech)));
+                spend_skill_in_shift_end(engine, ui, save_path, seed, Skill::Tech);
             }
             KeyCode::Char('2') => {
-                update_banner(ui, engine.apply(SimAction::SpendSkillPoint(Skill::Empathy)));
+                spend_skill_in_shift_end(engine, ui, save_path, seed, Skill::Empathy);
             }
             KeyCode::Char('3') => {
-                update_banner(
-                    ui,
-                    engine.apply(SimAction::SpendSkillPoint(Skill::Bureaucracy)),
-                );
+                spend_skill_in_shift_end(engine, ui, save_path, seed, Skill::Bureaucracy);
             }
             KeyCode::Enter => {
-                save_shift_snapshot(engine, save_path, seed);
+                let save_err =
+                    save_career(save_path, &next_shift_save_snapshot(engine, seed)).err();
                 let (nq, nz) = build_shift_queue(
                     engine.profile.rank,
                     engine.profile.shift_number + 1,
@@ -109,11 +107,15 @@ pub fn handle_key_event(
                 engine.start_next_shift(nq, nz);
                 ui.acw_form = AcwFormState::default();
                 ui.dialogue_cursor = 0;
-                ui.status_banner = format!(
-                    "Shift {} Started | Rank: {}",
-                    engine.profile.shift_number,
-                    engine.profile.rank.label()
-                );
+                ui.zabbix_cursor = 0;
+                ui.status_banner = match save_err {
+                    Some(e) => format!("SAVE ERROR: {e}"),
+                    None => format!(
+                        "Shift {} Started | Rank: {}",
+                        engine.profile.shift_number,
+                        engine.profile.rank.label()
+                    ),
+                };
             }
             _ => {}
         }
@@ -342,21 +344,43 @@ fn submit_acw(engine: &mut ShiftEngine, ui: &mut UiState, save_path: &Path, seed
 }
 
 fn handle_shift_ended(engine: &ShiftEngine, ui: &mut UiState, save_path: &Path, seed: u64) {
-    save_shift_snapshot(engine, save_path, seed);
     ui.status_banner =
         "Shift Complete — spend skill points [1-3] or press [Enter] for next shift".into();
+    persist_next_shift(engine, ui, save_path, seed);
 }
 
-fn save_shift_snapshot(engine: &ShiftEngine, save_path: &Path, seed: u64) {
-    let _ = save_career(
-        save_path,
-        &SaveFile {
-            schema_version: CURRENT_SCHEMA_VERSION,
-            seed,
-            profile: engine.profile.clone(),
-            pending_consequences: engine.pending_consequences.clone(),
-        },
-    );
+fn spend_skill_in_shift_end(
+    engine: &mut ShiftEngine,
+    ui: &mut UiState,
+    save_path: &Path,
+    seed: u64,
+    skill: Skill,
+) {
+    let res = engine.apply(SimAction::SpendSkillPoint(skill));
+    let ok = res.is_ok();
+    update_banner(ui, res);
+    if ok {
+        persist_next_shift(engine, ui, save_path, seed);
+    }
+}
+
+fn next_shift_save_snapshot(engine: &ShiftEngine, seed: u64) -> SaveFile {
+    let mut profile = engine.profile.clone();
+    profile.shift_number += 1;
+    profile.nerves = (profile.nerves + 35).min(100);
+    SaveFile {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        seed,
+        profile,
+        pending_consequences: engine.pending_consequences.clone(),
+    }
+}
+
+fn persist_next_shift(engine: &ShiftEngine, ui: &mut UiState, save_path: &Path, seed: u64) {
+    let snapshot = next_shift_save_snapshot(engine, seed);
+    if let Err(e) = save_career(save_path, &snapshot) {
+        ui.status_banner = format!("SAVE ERROR: {e}");
+    }
 }
 
 fn update_banner(ui: &mut UiState, res: Result<Vec<SimEvent>, crate::sim::models::ActionError>) {
@@ -391,7 +415,11 @@ mod tests {
     }
 
     #[test]
-    fn acw_work_note_accepts_chars_and_backspace_before_global_hotkeys() {
+    fn acw_work_note_accepts_chars_backspace_and_submits_on_enter_from_field_3() {
+        let dir = std::env::temp_dir().join("sabanet_rpg_tui_acw_submit_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let save_path = dir.join("save.json");
+
         let mut engine = setup_answered_engine();
         engine.apply(SimAction::Hangup).unwrap();
         assert_eq!(engine.cti, CtiState::AcwWrapUp);
@@ -399,44 +427,31 @@ mod tests {
         let mut ui = UiState::default();
         ui.acw_form.note.clear();
         // Cycle from field 0 to field 3 (Work Note)
-        assert!(!handle_key_event(
-            press(KeyCode::Tab),
-            &mut engine,
-            &mut ui,
-            Path::new("/tmp/unused.json"),
-            7
-        ));
-        assert!(!handle_key_event(
-            press(KeyCode::Tab),
-            &mut engine,
-            &mut ui,
-            Path::new("/tmp/unused.json"),
-            7
-        ));
-        assert!(!handle_key_event(
-            press(KeyCode::Tab),
-            &mut engine,
-            &mut ui,
-            Path::new("/tmp/unused.json"),
-            7
-        ));
+        for _ in 0..3 {
+            assert!(!handle_key_event(
+                press(KeyCode::Tab),
+                &mut engine,
+                &mut ui,
+                &save_path,
+                7
+            ));
+        }
         assert_eq!(ui.acw_form.field_idx, 3);
 
         // Typing 'q' and '?' appends to note instead of quitting or opening manual
-        let quit = handle_key_event(
+        assert!(!handle_key_event(
             press(KeyCode::Char('q')),
             &mut engine,
             &mut ui,
-            Path::new("/tmp/unused.json"),
+            &save_path,
             7,
-        );
-        assert!(!quit);
+        ));
         assert!(!ui.manual_open);
         handle_key_event(
             press(KeyCode::Char('?')),
             &mut engine,
             &mut ui,
-            Path::new("/tmp/unused.json"),
+            &save_path,
             7,
         );
         assert!(!ui.manual_open);
@@ -446,24 +461,31 @@ mod tests {
             press(KeyCode::Backspace),
             &mut engine,
             &mut ui,
-            Path::new("/tmp/unused.json"),
+            &save_path,
             7,
         );
         assert_eq!(ui.acw_form.note, "q");
 
-        // Tab wraps back to 0..4
-        handle_key_event(
-            press(KeyCode::Tab),
-            &mut engine,
-            &mut ui,
-            Path::new("/tmp/unused.json"),
-            7,
-        );
+        // Tab wraps back to 0..4, then cycle back to 3 and submit with Enter
+        handle_key_event(press(KeyCode::Tab), &mut engine, &mut ui, &save_path, 7);
         assert_eq!(ui.acw_form.field_idx, 0);
+        for _ in 0..3 {
+            handle_key_event(press(KeyCode::Tab), &mut engine, &mut ui, &save_path, 7);
+        }
+        assert_eq!(ui.acw_form.field_idx, 3);
+
+        handle_key_event(press(KeyCode::Enter), &mut engine, &mut ui, &save_path, 7);
+        assert_eq!(engine.cti, CtiState::ShiftEnded);
+        assert_eq!(engine.kpis.calls_handled, 1);
+
+        let loaded = crate::save::load_career(&save_path).unwrap().unwrap();
+        assert_eq!(loaded.profile.shift_number, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn cli_tab_autocompletes_and_esc_exits_focus() {
+    fn cli_tab_autocompletes_enter_executes_and_esc_exits_focus() {
         let mut engine = setup_answered_engine();
         let mut ui = UiState::default();
 
@@ -495,6 +517,25 @@ mod tests {
         );
         assert_eq!(ui.cli_input, "mtr --report 8.8.8.8");
 
+        // Execute the autocompleted command via Enter (first replace with `ping` since Trainee is rank 1)
+        ui.cli_input = "ping 8.8.8.8".into();
+        handle_key_event(
+            press(KeyCode::Enter),
+            &mut engine,
+            &mut ui,
+            Path::new("/tmp/unused.json"),
+            7,
+        );
+        assert!(ui.cli_input.is_empty());
+        assert_eq!(ui.cli_history, vec!["ping 8.8.8.8".to_string()]);
+        assert_eq!(ui.status_banner, "CLI executed");
+        assert!(
+            engine
+                .last_cli_output
+                .iter()
+                .any(|l| l.contains("PING 8.8.8.8"))
+        );
+
         handle_key_event(
             press(KeyCode::Esc),
             &mut engine,
@@ -524,35 +565,48 @@ mod tests {
     }
 
     #[test]
-    fn shift_ended_supports_skill_spend_next_shift_and_quit() {
+    fn shift_ended_saves_next_shift_skill_upgrades_and_pending_consequences_on_quit() {
+        use crate::sim::models::{DelayedConsequence, DelayedConsequenceKind};
+
         let dir = std::env::temp_dir().join("sabanet_rpg_tui_shift_end_test");
         let _ = std::fs::remove_dir_all(&dir);
         let save_path = dir.join("save.json");
 
         let (q, z) = build_shift_queue(Rank::Trainee, 1, 7, 1);
         let mut profile = AgentProfile::new();
-        profile.skill_points = 1;
+        profile.nerves = 50;
+        profile.skill_points = 3;
         let before_tech = profile.stats.tech;
-        let mut engine = ShiftEngine::new(profile, q, z, vec![]);
-        engine.cti = CtiState::ShiftEnded;
-        let mut ui = UiState::default();
+        let before_emp = profile.stats.empathy;
+        let before_bur = profile.stats.bureaucracy;
 
-        handle_key_event(
-            press(KeyCode::Char('1')),
-            &mut engine,
-            &mut ui,
-            &save_path,
-            7,
-        );
+        let mut engine = ShiftEngine::new(profile, q, z, vec![]);
+        let ripple = DelayedConsequence {
+            trigger_on_shift: 2,
+            subscriber_name: "Ali Rezaei".into(),
+            kind: DelayedConsequenceKind::QaIdentityAuditFlag,
+            qa_delta: -10,
+            credibility_delta: 0,
+            nerves_delta: -5,
+            summary: "Shift 2 audit".into(),
+        };
+        engine.pending_consequences.push(ripple.clone());
+        engine.cti = CtiState::ShiftEnded;
+
+        let mut ui = UiState {
+            zabbix_cursor: 2,
+            ..Default::default()
+        };
+
+        // Spend all three skill types [1], [2], [3] then quit with [q] (no [Enter])
+        for k in ['1', '2', '3'] {
+            handle_key_event(press(KeyCode::Char(k)), &mut engine, &mut ui, &save_path, 7);
+        }
         assert_eq!(engine.profile.stats.tech, before_tech + 1);
+        assert_eq!(engine.profile.stats.empathy, before_emp + 1);
+        assert_eq!(engine.profile.stats.bureaucracy, before_bur + 1);
         assert_eq!(engine.profile.skill_points, 0);
 
-        handle_key_event(press(KeyCode::Enter), &mut engine, &mut ui, &save_path, 7);
-        assert_eq!(engine.profile.shift_number, 2);
-        assert_eq!(engine.cti, CtiState::Ready);
-        assert!(save_path.exists());
-
-        engine.cti = CtiState::ShiftEnded;
         assert!(handle_key_event(
             press(KeyCode::Char('q')),
             &mut engine,
@@ -560,6 +614,20 @@ mod tests {
             &save_path,
             7,
         ));
+
+        let loaded = crate::save::load_career(&save_path).unwrap().unwrap();
+        assert_eq!(loaded.profile.shift_number, 2);
+        assert_eq!(loaded.profile.nerves, 85);
+        assert_eq!(loaded.profile.stats.tech, before_tech + 1);
+        assert_eq!(loaded.profile.stats.empathy, before_emp + 1);
+        assert_eq!(loaded.profile.stats.bureaucracy, before_bur + 1);
+        assert_eq!(loaded.pending_consequences, vec![ripple]);
+
+        // Also verify [Enter] resets zabbix_cursor and starts Shift 2 cleanly
+        handle_key_event(press(KeyCode::Enter), &mut engine, &mut ui, &save_path, 7);
+        assert_eq!(engine.profile.shift_number, 2);
+        assert_eq!(engine.cti, CtiState::Ready);
+        assert_eq!(ui.zabbix_cursor, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

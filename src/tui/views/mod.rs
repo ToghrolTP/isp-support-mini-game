@@ -10,7 +10,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout},
     style::{Color, Style},
-    widgets::{Block, Borders, Paragraph},
+    widgets::{Block, Borders, Paragraph, Wrap},
 };
 
 /// Renders the complete Sabanet 1524 Support Desk TUI workspace or a resize guard if too small.
@@ -58,7 +58,9 @@ pub fn render_workspace(f: &mut Frame, engine: &ShiftEngine, ui: &UiState) {
         ui.status_banner
     );
     f.render_widget(
-        Paragraph::new(footer).style(Style::default().fg(Color::White).bg(Color::DarkGray)),
+        Paragraph::new(footer)
+            .wrap(Wrap { trim: false })
+            .style(Style::default().fg(Color::White).bg(Color::DarkGray)),
         root[2],
     );
 

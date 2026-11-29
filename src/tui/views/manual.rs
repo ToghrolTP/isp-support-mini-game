@@ -41,7 +41,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ),
     (
         "Port Release & 195",
-        "Sabanet SLA for Port Release (تخلیه) is 24 business hours; delays escalate to CRA 195 regulatory audits.",
+        "Sabanet SLA for Port Release (De-ranje) is 24 business hours; delays escalate to CRA 195 regulatory audits.",
     ),
 ];
 
@@ -85,4 +85,17 @@ pub fn render_manual_modal(f: &mut Frame, area: Rect, query: &str) {
             .block(Block::default().borders(Borders::ALL).title("Field Manual")),
         popup,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ENTRIES;
+
+    #[test]
+    fn manual_entries_contain_only_ascii_english() {
+        for (title, body) in ENTRIES {
+            assert!(title.is_ascii(), "Non-ASCII title: {title}");
+            assert!(body.is_ascii(), "Non-ASCII body: {body}");
+        }
+    }
 }
