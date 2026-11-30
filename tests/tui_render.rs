@@ -42,12 +42,29 @@ fn renders_all_six_portal_tabs_acw_and_manual_at_100x30_without_panic() {
     let mut profile = AgentProfile::new();
     profile.rank = Rank::NocEnterprise;
     let mut engine = ShiftEngine::new(profile, queue, zabbix, vec![]);
-    engine.apply(SimAction::Tick { paused: false }).unwrap();
-    engine.apply(SimAction::Answer).unwrap();
+    engine
+        .shift_notices
+        .push("QA Audit flagged unverified call.".into());
 
     let backend = TestBackend::new(100, 30);
     let mut terminal = Terminal::new(backend).unwrap();
     let mut ui = UiState::default();
+
+    // Ready state renders shift_notices and full Agent HUD metrics at 100x30
+    terminal
+        .draw(|f| render_workspace(f, &engine, &ui))
+        .unwrap();
+    let ready_text = buffer_text(&terminal);
+    assert!(ready_text.contains("Shift Notices:"));
+    assert!(ready_text.contains("QA Audit flagged unverified call."));
+    assert!(ready_text.contains("Nerves:"));
+    assert!(ready_text.contains("FCR:"));
+    assert!(ready_text.contains("QA:"));
+    assert!(ready_text.contains("195:"));
+    assert_no_rtl_chars(&ready_text, "Ready shift notices");
+
+    engine.apply(SimAction::Tick { paused: false }).unwrap();
+    engine.apply(SimAction::Answer).unwrap();
 
     let expected_tab_titles = [
         (PortalTab::Crm, "CRM / ecare.sabanet.ir"),
@@ -68,11 +85,54 @@ fn renders_all_six_portal_tabs_acw_and_manual_at_100x30_without_panic() {
             text.contains(expected_title),
             "Missing title `{expected_title}` when rendering {tab:?}"
         );
+        assert!(text.contains("[UNVERIFIED]"));
+        assert!(text.contains("Nerves:"));
+        assert!(text.contains("FCR:"));
+        assert!(text.contains("QA:"));
+        assert!(text.contains("195:"));
         assert_no_rtl_chars(&text, &format!("tab {tab:?}"));
     }
 
+    // Dialogue option index 10 scrolls cleanly into view when dialogue_cursor = 10
+    ui.dialogue_cursor = 0;
+    terminal
+        .draw(|f| render_workspace(f, &engine, &ui))
+        .unwrap();
+    assert!(!buffer_text(&terminal).contains("Confirm 24h Port Release"));
+    ui.dialogue_cursor = 10;
+    terminal
+        .draw(|f| render_workspace(f, &engine, &ui))
+        .unwrap();
+    let scrolled_dialogue = buffer_text(&terminal);
+    assert!(scrolled_dialogue.contains("Confirm 24h Port Release"));
+    assert_no_rtl_chars(&scrolled_dialogue, "Scrolled dialogue");
+
+    // Verifying caller flips header badge to [VERIFIED] unclipped
+    engine.apply(SimAction::SelectDialogue(0)).unwrap();
+    terminal
+        .draw(|f| render_workspace(f, &engine, &ui))
+        .unwrap();
+    assert!(buffer_text(&terminal).contains("[VERIFIED]"));
+
+    // Field Manual search + vertical scroll to bottom entries
     ui.manual_open = true;
+    ui.manual_query = String::new();
+    ui.manual_scroll = 0;
+    terminal
+        .draw(|f| render_workspace(f, &engine, &ui))
+        .unwrap();
+    assert!(!buffer_text(&terminal).contains("Port Release & 195"));
+
+    ui.manual_scroll = 8;
+    terminal
+        .draw(|f| render_workspace(f, &engine, &ui))
+        .unwrap();
+    let scrolled_manual = buffer_text(&terminal);
+    assert!(scrolled_manual.contains("Port Release & 195"));
+    assert_no_rtl_chars(&scrolled_manual, "Scrolled Field Manual");
+
     ui.manual_query = "SNR".into();
+    ui.manual_scroll = 0;
     terminal
         .draw(|f| render_workspace(f, &engine, &ui))
         .unwrap();
@@ -91,6 +151,8 @@ fn renders_all_six_portal_tabs_acw_and_manual_at_100x30_without_panic() {
         .unwrap();
     let acw_text = buffer_text(&terminal);
     assert!(acw_text.contains("ACW Wrap-Up"));
+    assert!(acw_text.contains("Up/Down=Field"));
+    assert!(acw_text.contains("Tab=Portal"));
     assert_no_rtl_chars(&acw_text, "ACW Wrap-Up");
 
     let (cause, disp) = expected_solution(&truth);

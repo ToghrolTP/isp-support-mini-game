@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Gauge, List, ListItem, Paragraph, Wrap},
+    widgets::{Block, Borders, Gauge, List, ListItem, ListState, Paragraph, Wrap},
 };
 
 /// Renders the left-hand call dialogue, ACW wrap-up form, break notice, or shift summary pane.
@@ -20,7 +20,7 @@ pub fn render_call_acw(f: &mut Frame, area: Rect, engine: &ShiftEngine, ui: &UiS
     if engine.cti == CtiState::AcwWrapUp {
         let lines = vec![
             Line::from(Span::styled(
-                "ACW Wrap-Up Disposition (Tab=Next Field, Space=Cycle, Enter=Submit)",
+                "ACW Wrap-Up Disposition (Up/Down=Field, Space=Cycle, Tab=Portal, Enter=Submit)",
                 Style::default().add_modifier(Modifier::BOLD),
             )),
             Line::from(""),
@@ -65,21 +65,39 @@ pub fn render_call_acw(f: &mut Frame, area: Rect, engine: &ShiftEngine, ui: &UiS
     let Some(call) = &engine.active_call else {
         let msg = match engine.cti {
             CtiState::Break(_) => "On Break — press [b] to return Ready.".into(),
-            CtiState::ShiftEnded => format!(
-                "SHIFT {} COMPLETE\n\nRank: {}\nXP: {} | Unspent Skill Points: {}\nStats -> Tech:{}  Empathy:{}  Bureaucracy:{}\nKPIs  -> Calls:{}  FCR:{}%  QA:{}%  Avg CSAT:{:.1}\n\nSpend Skill Points: [1] +Tech  [2] +Empathy  [3] +Bureaucracy\nPress [Enter] to start next shift (saved automatically).",
-                engine.profile.shift_number,
-                engine.profile.rank.label(),
-                engine.profile.xp,
-                engine.profile.skill_points,
-                engine.profile.stats.tech,
-                engine.profile.stats.empathy,
-                engine.profile.stats.bureaucracy,
-                engine.kpis.calls_handled,
-                engine.kpis.fcr_percent(),
-                engine.kpis.qa_score,
-                engine.kpis.avg_csat()
-            ),
-            _ => "Waiting for inbound 1524 call...".into(),
+            CtiState::ShiftEnded => {
+                let mut text = format!(
+                    "SHIFT {} COMPLETE\n\nRank: {}\nXP: {} | Unspent Skill Points: {}\nStats -> Tech:{}  Empathy:{}  Bureaucracy:{}\nKPIs  -> Calls:{}  FCR:{}%  QA:{}%  Avg CSAT:{:.1}\n\nSpend Skill Points: [1] +Tech  [2] +Empathy  [3] +Bureaucracy\nPress [Enter] to start next shift (saved automatically).",
+                    engine.profile.shift_number,
+                    engine.profile.rank.label(),
+                    engine.profile.xp,
+                    engine.profile.skill_points,
+                    engine.profile.stats.tech,
+                    engine.profile.stats.empathy,
+                    engine.profile.stats.bureaucracy,
+                    engine.kpis.calls_handled,
+                    engine.kpis.fcr_percent(),
+                    engine.kpis.qa_score,
+                    engine.kpis.avg_csat()
+                );
+                if !engine.shift_notices.is_empty() {
+                    text.push_str("\n\nShift Notices:");
+                    for notice in &engine.shift_notices {
+                        text.push_str(&format!("\n- {notice}"));
+                    }
+                }
+                text
+            }
+            _ => {
+                let mut text = String::from("Waiting for inbound 1524 call...");
+                if !engine.shift_notices.is_empty() {
+                    text.push_str("\n\nShift Notices:");
+                    for notice in &engine.shift_notices {
+                        text.push_str(&format!("\n- {notice}"));
+                    }
+                }
+                text
+            }
         };
         f.render_widget(
             Paragraph::new(msg).wrap(Wrap { trim: false }).block(
@@ -173,15 +191,17 @@ pub fn render_call_acw(f: &mut Frame, area: Rect, engine: &ShiftEngine, ui: &UiS
                 ListItem::new(format!("{marker} {}", opt.label)).style(style)
             })
             .collect();
-        f.render_widget(
-            List::new(items).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(border_style)
-                    .title("Dialogue / Coaching ([Up/Down] + [Enter])"),
-            ),
-            chunks[2],
+        let mut list_state = ListState::default();
+        if !items.is_empty() {
+            list_state.select(Some(ui.dialogue_cursor.min(items.len() - 1)));
+        }
+        let list = List::new(items).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(border_style)
+                .title("Dialogue / Coaching ([Up/Down] + [Enter])"),
         );
+        f.render_stateful_widget(list, chunks[2], &mut list_state);
     }
 }
 

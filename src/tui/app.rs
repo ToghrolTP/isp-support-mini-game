@@ -176,6 +176,7 @@ pub struct UiState {
     pub acw_form: AcwFormState,
     pub manual_open: bool,
     pub manual_query: String,
+    pub manual_scroll: u16,
     pub status_banner: String,
 }
 
@@ -193,6 +194,7 @@ impl Default for UiState {
             acw_form: AcwFormState::default(),
             manual_open: false,
             manual_query: String::new(),
+            manual_scroll: 0,
             status_banner: "1524 Workstation Online — Wait for ring or press [b] for Tea Break"
                 .into(),
         }

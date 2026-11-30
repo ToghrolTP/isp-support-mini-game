@@ -46,7 +46,7 @@ const ENTRIES: &[(&str, &str)] = &[
 ];
 
 /// Renders the searchable Sabanet Field Manual overlay while the shift simulation is paused.
-pub fn render_manual_modal(f: &mut Frame, area: Rect, query: &str) {
+pub fn render_manual_modal(f: &mut Frame, area: Rect, query: &str, scroll: u16) {
     let popup = Rect {
         x: area.width / 10,
         y: area.height / 10,
@@ -59,7 +59,7 @@ pub fn render_manual_modal(f: &mut Frame, area: Rect, query: &str) {
     let mut lines = vec![
         Line::from(Span::styled(
             format!(
-                "Sabanet Field Manual (Paused) | Filter: {}_   [Esc/? to close]",
+                "Sabanet Field Manual (Paused) | Filter: {}_   [Up/Down:Scroll | Esc/?:Close]",
                 query
             ),
             Style::default()
@@ -82,6 +82,7 @@ pub fn render_manual_modal(f: &mut Frame, area: Rect, query: &str) {
     f.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
+            .scroll((scroll, 0))
             .block(Block::default().borders(Borders::ALL).title("Field Manual")),
         popup,
     );

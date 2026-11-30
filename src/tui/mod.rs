@@ -31,6 +31,9 @@ pub fn run_tui_app(mut engine: ShiftEngine, save_path: PathBuf, seed: u64) -> io
     install_panic_hook();
     let mut guard = TerminalGuard::enter()?;
     let mut ui = UiState::default();
+    if let Some(first) = engine.shift_notices.first() {
+        ui.status_banner = first.clone();
+    }
     let mut last_tick = Instant::now();
 
     loop {
@@ -74,10 +77,16 @@ pub fn handle_key_event(
     if ui.manual_open {
         match key.code {
             KeyCode::Esc | KeyCode::Char('?') => ui.manual_open = false,
+            KeyCode::Up => ui.manual_scroll = ui.manual_scroll.saturating_sub(1),
+            KeyCode::Down => ui.manual_scroll = ui.manual_scroll.saturating_add(1),
             KeyCode::Backspace => {
                 ui.manual_query.pop();
+                ui.manual_scroll = 0;
             }
-            KeyCode::Char(c) => ui.manual_query.push(c),
+            KeyCode::Char(c) => {
+                ui.manual_query.push(c);
+                ui.manual_scroll = 0;
+            }
             _ => {}
         }
         return false;
@@ -110,11 +119,18 @@ pub fn handle_key_event(
                 ui.zabbix_cursor = 0;
                 ui.status_banner = match save_err {
                     Some(e) => format!("SAVE ERROR: {e}"),
-                    None => format!(
-                        "Shift {} Started | Rank: {}",
-                        engine.profile.shift_number,
-                        engine.profile.rank.label()
-                    ),
+                    None => {
+                        let base = format!(
+                            "Shift {} Started | Rank: {}",
+                            engine.profile.shift_number,
+                            engine.profile.rank.label()
+                        );
+                        if let Some(first) = engine.shift_notices.first() {
+                            format!("{base} | {first}")
+                        } else {
+                            base
+                        }
+                    }
                 };
             }
             _ => {}
@@ -168,7 +184,9 @@ pub fn handle_key_event(
         && ui.acw_form.field_idx == 3
     {
         match key.code {
-            KeyCode::Tab => ui.acw_form.field_idx = (ui.acw_form.field_idx + 1) % 4,
+            KeyCode::Tab => ui.focus = FocusPane::Portal,
+            KeyCode::Up => ui.acw_form.field_idx = 2,
+            KeyCode::Down => ui.acw_form.field_idx = 0,
             KeyCode::Enter => submit_acw(engine, ui, save_path, seed),
             KeyCode::Backspace => {
                 ui.acw_form.note.pop();
@@ -181,7 +199,10 @@ pub fn handle_key_event(
 
     match key.code {
         KeyCode::Char('q') => return true,
-        KeyCode::Char('?') => ui.manual_open = true,
+        KeyCode::Char('?') => {
+            ui.manual_open = true;
+            ui.manual_scroll = 0;
+        }
         KeyCode::Char('1') => ui.tab = PortalTab::Crm,
         KeyCode::Char('2') => ui.tab = PortalTab::Ibsng,
         KeyCode::Char('3') => {
@@ -196,14 +217,10 @@ pub fn handle_key_event(
         }
         KeyCode::Char('6') => ui.tab = PortalTab::Zabbix,
         KeyCode::Tab => {
-            if engine.cti == CtiState::AcwWrapUp && ui.focus == FocusPane::CallOrAcw {
-                ui.acw_form.field_idx = (ui.acw_form.field_idx + 1) % 4;
-            } else {
-                ui.focus = match ui.focus {
-                    FocusPane::CallOrAcw => FocusPane::Portal,
-                    FocusPane::Portal => FocusPane::CallOrAcw,
-                };
-            }
+            ui.focus = match ui.focus {
+                FocusPane::CallOrAcw => FocusPane::Portal,
+                FocusPane::Portal => FocusPane::CallOrAcw,
+            };
         }
         KeyCode::Char('a') => {
             let res = if ui.focus == FocusPane::Portal && ui.tab == PortalTab::Zabbix {
@@ -243,6 +260,8 @@ pub fn handle_key_event(
         KeyCode::Up => {
             if ui.focus == FocusPane::Portal && ui.tab == PortalTab::Zabbix {
                 ui.zabbix_cursor = ui.zabbix_cursor.saturating_sub(1);
+            } else if engine.cti == CtiState::AcwWrapUp && ui.focus == FocusPane::CallOrAcw {
+                ui.acw_form.field_idx = (ui.acw_form.field_idx + 3) % 4;
             } else if let Some(c) = &engine.active_call
                 && !c.available_options.is_empty()
             {
@@ -254,6 +273,8 @@ pub fn handle_key_event(
                 if ui.zabbix_cursor + 1 < engine.zabbix.len() {
                     ui.zabbix_cursor += 1;
                 }
+            } else if engine.cti == CtiState::AcwWrapUp && ui.focus == FocusPane::CallOrAcw {
+                ui.acw_form.field_idx = (ui.acw_form.field_idx + 1) % 4;
             } else if let Some(c) = &engine.active_call
                 && ui.dialogue_cursor + 1 < c.available_options.len()
             {
@@ -426,10 +447,10 @@ mod tests {
 
         let mut ui = UiState::default();
         ui.acw_form.note.clear();
-        // Cycle from field 0 to field 3 (Work Note)
+        // Cycle from field 0 to field 3 (Work Note) using Down
         for _ in 0..3 {
             assert!(!handle_key_event(
-                press(KeyCode::Tab),
+                press(KeyCode::Down),
                 &mut engine,
                 &mut ui,
                 &save_path,
@@ -466,12 +487,10 @@ mod tests {
         );
         assert_eq!(ui.acw_form.note, "q");
 
-        // Tab wraps back to 0..4, then cycle back to 3 and submit with Enter
-        handle_key_event(press(KeyCode::Tab), &mut engine, &mut ui, &save_path, 7);
+        // Down wraps back to 0..4, Up moves back to 3, then submit with Enter
+        handle_key_event(press(KeyCode::Down), &mut engine, &mut ui, &save_path, 7);
         assert_eq!(ui.acw_form.field_idx, 0);
-        for _ in 0..3 {
-            handle_key_event(press(KeyCode::Tab), &mut engine, &mut ui, &save_path, 7);
-        }
+        handle_key_event(press(KeyCode::Up), &mut engine, &mut ui, &save_path, 7);
         assert_eq!(ui.acw_form.field_idx, 3);
 
         handle_key_event(press(KeyCode::Enter), &mut engine, &mut ui, &save_path, 7);
@@ -628,7 +647,87 @@ mod tests {
         assert_eq!(engine.profile.shift_number, 2);
         assert_eq!(engine.cti, CtiState::Ready);
         assert_eq!(ui.zabbix_cursor, 0);
+        assert!(ui.status_banner.contains("Shift 2 audit"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn acw_up_down_moves_fields_and_tab_switches_to_zabbix_portal_and_back() {
+        let mut engine = setup_answered_engine();
+        engine.apply(SimAction::Hangup).unwrap();
+        assert_eq!(engine.cti, CtiState::AcwWrapUp);
+
+        let mut ui = UiState::default();
+        let unused = Path::new("/tmp/unused_acw_tab.json");
+        assert_eq!(ui.focus, FocusPane::CallOrAcw);
+        assert_eq!(ui.acw_form.field_idx, 0);
+
+        handle_key_event(press(KeyCode::Down), &mut engine, &mut ui, unused, 7);
+        assert_eq!(ui.acw_form.field_idx, 1);
+        handle_key_event(press(KeyCode::Down), &mut engine, &mut ui, unused, 7);
+        assert_eq!(ui.acw_form.field_idx, 2);
+        handle_key_event(press(KeyCode::Up), &mut engine, &mut ui, unused, 7);
+        assert_eq!(ui.acw_form.field_idx, 1);
+
+        // Tab from ACW switches to Portal (and also works from field_idx == 3)
+        handle_key_event(press(KeyCode::Char('6')), &mut engine, &mut ui, unused, 7);
+        handle_key_event(press(KeyCode::Tab), &mut engine, &mut ui, unused, 7);
+        assert_eq!(ui.focus, FocusPane::Portal);
+        assert_eq!(ui.tab, PortalTab::Zabbix);
+
+        // Link Zabbix incident while focused on Portal in ACW, then Tab back to ACW
+        handle_key_event(press(KeyCode::Char('l')), &mut engine, &mut ui, unused, 7);
+        assert!(
+            engine
+                .active_call
+                .as_ref()
+                .unwrap()
+                .linked_zabbix_id
+                .is_some()
+        );
+        handle_key_event(press(KeyCode::Tab), &mut engine, &mut ui, unused, 7);
+        assert_eq!(ui.focus, FocusPane::CallOrAcw);
+
+        // Verify Tab also escapes field_idx == 3
+        handle_key_event(press(KeyCode::Up), &mut engine, &mut ui, unused, 7);
+        handle_key_event(press(KeyCode::Up), &mut engine, &mut ui, unused, 7);
+        assert_eq!(ui.acw_form.field_idx, 3);
+        handle_key_event(press(KeyCode::Tab), &mut engine, &mut ui, unused, 7);
+        assert_eq!(ui.focus, FocusPane::Portal);
+    }
+
+    #[test]
+    fn manual_scroll_updates_on_up_down_and_resets_on_open_and_query_edit() {
+        let mut engine = setup_answered_engine();
+        let mut ui = UiState {
+            manual_scroll: 5,
+            ..Default::default()
+        };
+        let unused = Path::new("/tmp/unused_manual.json");
+
+        // Opening '?' resets scroll to 0
+        handle_key_event(press(KeyCode::Char('?')), &mut engine, &mut ui, unused, 7);
+        assert!(ui.manual_open);
+        assert_eq!(ui.manual_scroll, 0);
+
+        // Down / Up update manual_scroll
+        for _ in 0..4 {
+            handle_key_event(press(KeyCode::Down), &mut engine, &mut ui, unused, 7);
+        }
+        assert_eq!(ui.manual_scroll, 4);
+        handle_key_event(press(KeyCode::Up), &mut engine, &mut ui, unused, 7);
+        assert_eq!(ui.manual_scroll, 3);
+
+        // Editing query resets scroll to 0
+        handle_key_event(press(KeyCode::Char('S')), &mut engine, &mut ui, unused, 7);
+        assert_eq!(ui.manual_query, "S");
+        assert_eq!(ui.manual_scroll, 0);
+
+        handle_key_event(press(KeyCode::Down), &mut engine, &mut ui, unused, 7);
+        assert_eq!(ui.manual_scroll, 1);
+        handle_key_event(press(KeyCode::Backspace), &mut engine, &mut ui, unused, 7);
+        assert_eq!(ui.manual_query, "");
+        assert_eq!(ui.manual_scroll, 0);
     }
 }

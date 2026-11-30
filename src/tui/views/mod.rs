@@ -37,8 +37,8 @@ pub fn render_workspace(f: &mut Frame, engine: &ShiftEngine, ui: &UiState) {
     let root = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(5),
-            Constraint::Min(15),
+            Constraint::Length(6),
+            Constraint::Min(14),
             Constraint::Length(2),
         ])
         .split(area);
@@ -65,7 +65,7 @@ pub fn render_workspace(f: &mut Frame, engine: &ShiftEngine, ui: &UiState) {
     );
 
     if ui.manual_open {
-        manual::render_manual_modal(f, area, &ui.manual_query);
+        manual::render_manual_modal(f, area, &ui.manual_query, ui.manual_scroll);
     }
 }
 
