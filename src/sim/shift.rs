@@ -391,9 +391,7 @@ impl ShiftEngine {
                     .as_ref()
                     .ok_or(ActionError::InvalidCtiTransition(self.cti))?;
                 let outcome = evaluate_resolution(call, &acw, &mut self.profile, &mut self.kpis)?;
-                if let Some(delayed) = outcome.delayed {
-                    self.pending_consequences.push(delayed);
-                }
+                self.pending_consequences.extend(outcome.delayed);
                 self.active_call = None;
                 let expired = self.shift_expired();
                 self.cti = transition_cti(self.cti, CtiTrigger::SubmitAcw, expired)?;

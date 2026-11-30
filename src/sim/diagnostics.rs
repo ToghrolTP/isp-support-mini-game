@@ -83,6 +83,10 @@ pub fn apply_coaching_effect(
                     *ont_rx_dbm = -19.4;
                     *olt_rx_dbm = -20.1;
                 }
+                if call.tr069.external_ip == "0.0.0.0" {
+                    call.tr069.external_ip = "100.64.8.12".into();
+                    call.tr069.last_inform_mins_ago = 0;
+                }
                 call.remote_fix_applied = true;
                 "Caller un-kinked the SC/APC yellow patch cord and clicked it into the ONT — PON went solid green!".into()
             } else {
@@ -178,6 +182,10 @@ pub fn ibsng_clear_ghost_lock(call: &mut ActiveCall) -> Result<String, ActionErr
     call.ibsng.active_session = None;
     if was_ghost && call.truth == GroundTruthFault::GhostSessionLock {
         call.remote_fix_applied = true;
+        if call.tr069.external_ip == "0.0.0.0" {
+            call.tr069.external_ip = "100.64.8.12".into();
+            call.tr069.last_inform_mins_ago = 0;
+        }
         Ok("Cleared Ghost Online lock from IBSng DB — subscriber CPE authenticated cleanly via PPPoE!".into())
     } else {
         Ok("Cleared IBSng session entry.".into())
@@ -235,6 +243,9 @@ pub fn nms_switch_profile(
             ds_rate_kbps,
             ..
         } => {
+            if *channel_mode == profile {
+                return Ok(format!("Line is already on {profile:?} profile."));
+            }
             *channel_mode = profile;
             match profile {
                 DslProfile::FastPath => {
@@ -249,7 +260,7 @@ pub fn nms_switch_profile(
                     )
                 }
                 DslProfile::Interleaved | DslProfile::StableCap => {
-                    *ds_snr_db += 3.2;
+                    *ds_snr_db = (*ds_snr_db + 3.2).min(18.0);
                     *ds_rate_kbps = (*ds_rate_kbps).min(12288);
                     if call.truth == GroundTruthFault::UnstableCopperNoisyForFastPath {
                         call.remote_fix_applied = true;
@@ -460,23 +471,35 @@ pub fn run_cli_command(
         ]),
         "ping" => {
             let target = args.first().copied().unwrap_or("8.8.8.8");
+            let offline = call.is_some_and(|c| {
+                matches!(
+                    c.truth,
+                    GroundTruthFault::WrongPppoePassword
+                        | GroundTruthFault::DeadLandline20117
+                        | GroundTruthFault::FiberDropCutOutside
+                        | GroundTruthFault::FiberCustomerPowerOutageDyingGasp
+                ) || (matches!(
+                    c.truth,
+                    GroundTruthFault::GhostSessionLock
+                        | GroundTruthFault::FiberPatchCordLooseOrBent
+                ) && !c.remote_fix_applied)
+            });
             let tic_loss = call
                 .is_some_and(|c| c.truth == GroundTruthFault::TicInternationalTransitLoss)
                 && !target.ends_with(".ir");
-            if tic_loss {
+            let regional_outage = call
+                .is_some_and(|c| matches!(c.truth, GroundTruthFault::RegionalZabbixOutage { .. }));
+            if offline {
+                Ok(vec![format!(
+                    "PING {target}: 100% packet loss (CPE unreachable)"
+                )])
+            } else if tic_loss {
                 Ok(vec![format!(
                     "PING {target}: 56 data bytes — 25% packet loss, avg 172.4 ms (TIC intl degradation)"
                 )])
-            } else if call.is_some_and(|c| {
-                matches!(
-                    c.truth,
-                    GroundTruthFault::GhostSessionLock
-                        | GroundTruthFault::FiberDropCutOutside
-                        | GroundTruthFault::FiberCustomerPowerOutageDyingGasp
-                )
-            }) {
+            } else if regional_outage {
                 Ok(vec![format!(
-                    "PING {target}: 100% packet loss (CPE unreachable)"
+                    "PING {target}: 56 data bytes — 25% packet loss, avg 148.0 ms (regional upstream outage)"
                 )])
             } else {
                 Ok(vec![format!(
@@ -512,7 +535,11 @@ pub fn run_cli_command(
         }
         "mtr" => {
             require_rank(rank, Rank::Tier2)?;
-            let target = args.last().copied().unwrap_or("8.8.8.8");
+            let target = args
+                .iter()
+                .copied()
+                .find(|a| !a.starts_with('-'))
+                .unwrap_or("8.8.8.8");
             let real_tic_loss = call.is_some_and(|c| {
                 c.truth == GroundTruthFault::TicInternationalTransitLoss && !target.ends_with(".ir")
             }) || zabbix.iter().any(|z| z.host.contains("TIC"));
@@ -796,9 +823,34 @@ mod tests {
         assert!(nms_port_reset(&mut call, Rank::Tier1).is_ok());
         assert!(call.evidence.contains(&EvidenceTag::PortResetAttempted));
 
+        // Repeat switch to current profile is idempotent and does not mutate SNR/rate
+        let noop_msg = nms_switch_profile(&mut call, Rank::Tier2, DslProfile::Interleaved).unwrap();
+        assert_eq!(noop_msg, "Line is already on Interleaved profile.");
+        if let AccessNmsState::Copper {
+            ds_snr_db,
+            ds_rate_kbps,
+            ..
+        } = call.nms
+        {
+            assert!((ds_snr_db - 5.5).abs() < f32::EPSILON);
+            assert_eq!(ds_rate_kbps, 8192);
+        }
+
+        // Switching to FastPath lowers SNR, switching back to Interleaved applies fix
+        nms_switch_profile(&mut call, Rank::Tier2, DslProfile::FastPath).unwrap();
+        assert!(!call.remote_fix_applied);
         nms_switch_profile(&mut call, Rank::Tier2, DslProfile::Interleaved).unwrap();
         assert!(call.remote_fix_applied);
         assert!(call.evidence.contains(&EvidenceTag::LineMetricsInspected));
+
+        // Repeatedly toggling FastPath <-> Interleaved clamps SNR at 18.0 dB
+        for _ in 0..10 {
+            nms_switch_profile(&mut call, Rank::Tier2, DslProfile::FastPath).unwrap();
+            nms_switch_profile(&mut call, Rank::Tier2, DslProfile::Interleaved).unwrap();
+        }
+        if let AccessNmsState::Copper { ds_snr_db, .. } = call.nms {
+            assert!(ds_snr_db <= 18.0 + f32::EPSILON);
+        }
 
         call.nms = AccessNmsState::PtP {
             ch0_dbm: -55,
@@ -813,6 +865,92 @@ mod tests {
             nms_port_reset(&mut call, Rank::Tier1).unwrap_err(),
             ActionError::ActionNotApplicable(_)
         ));
+    }
+
+    #[test]
+    fn ping_and_tr069_reflect_offline_outages_and_post_fix_recovery() {
+        for fault in [
+            GroundTruthFault::WrongPppoePassword,
+            GroundTruthFault::DeadLandline20117,
+            GroundTruthFault::FiberDropCutOutside,
+            GroundTruthFault::FiberCustomerPowerOutageDyingGasp,
+        ] {
+            let call = test_call_with_fault(fault);
+            let out = run_cli_command(Rank::Trainee, 1, Some(&call), &[], "ping 8.8.8.8").unwrap();
+            assert!(out[0].contains("100% packet loss (CPE unreachable)"));
+        }
+
+        // GhostSessionLock starts with 0.0.0.0 and 100% loss, then recovers on ibsng_clear_ghost_lock
+        let mut ghost_call = test_call_with_fault(GroundTruthFault::GhostSessionLock);
+        ghost_call.tr069.external_ip = "0.0.0.0".into();
+        ghost_call.tr069.last_inform_mins_ago = 180;
+        let pre_ghost_ping =
+            run_cli_command(Rank::Trainee, 1, Some(&ghost_call), &[], "ping 8.8.8.8").unwrap();
+        assert!(pre_ghost_ping[0].contains("100% packet loss"));
+        ibsng_clear_ghost_lock(&mut ghost_call).unwrap();
+        assert_eq!(ghost_call.tr069.external_ip, "100.64.8.12");
+        assert_eq!(ghost_call.tr069.last_inform_mins_ago, 0);
+        let post_ghost_ping =
+            run_cli_command(Rank::Trainee, 1, Some(&ghost_call), &[], "ping 8.8.8.8").unwrap();
+        assert!(post_ghost_ping[0].contains("0% packet loss"));
+        let tr_ping = tr069_ping_diagnostic(&mut ghost_call, Rank::Tier1, &[]).unwrap();
+        assert!(tr_ping.contains("0% loss"));
+
+        // FiberPatchCordLooseOrBent recovers TR-069 IP and ping after CoachReseatFiberPatch
+        let mut fiber_call = test_call_with_fault(GroundTruthFault::FiberPatchCordLooseOrBent);
+        fiber_call.tr069.external_ip = "0.0.0.0".into();
+        fiber_call.tr069.last_inform_mins_ago = 180;
+        fiber_call.nms = AccessNmsState::Fiber {
+            control_active: true,
+            run_online: false,
+            match_state: true,
+            distance_m: 340,
+            last_down_cause: OntDownCause::Losi,
+            ont_rx_dbm: -32.4,
+            tx_dbm: 2.1,
+            olt_rx_dbm: -33.0,
+            temp_c: 42,
+            voltage_v: 3.3,
+            bias_ma: 14,
+        };
+        let pre_fiber_ping =
+            run_cli_command(Rank::Trainee, 1, Some(&fiber_call), &[], "ping 8.8.8.8").unwrap();
+        assert!(pre_fiber_ping[0].contains("100% packet loss"));
+        apply_coaching_effect(
+            &mut fiber_call,
+            DialogueEffect::CoachReseatFiberPatch,
+            &AgentStats::default(),
+        );
+        assert_eq!(fiber_call.tr069.external_ip, "100.64.8.12");
+        assert_eq!(fiber_call.tr069.last_inform_mins_ago, 0);
+        let post_fiber_ping =
+            run_cli_command(Rank::Trainee, 1, Some(&fiber_call), &[], "ping 8.8.8.8").unwrap();
+        assert!(post_fiber_ping[0].contains("0% packet loss"));
+
+        // RegionalZabbixOutage and TicInternationalTransitLoss report upstream packet loss
+        let reg_call = test_call_with_fault(GroundTruthFault::RegionalZabbixOutage {
+            problem_id: "ZBX-PARDIS-01".into(),
+        });
+        let reg_ping =
+            run_cli_command(Rank::Trainee, 1, Some(&reg_call), &[], "ping sabanet.ir").unwrap();
+        assert!(reg_ping[0].contains("25% packet loss"));
+
+        let tic_call = test_call_with_fault(GroundTruthFault::TicInternationalTransitLoss);
+        let tic_ir =
+            run_cli_command(Rank::Trainee, 1, Some(&tic_call), &[], "ping sabanet.ir").unwrap();
+        assert!(tic_ir[0].contains("0% packet loss"));
+        let tic_intl =
+            run_cli_command(Rank::Trainee, 1, Some(&tic_call), &[], "ping 8.8.8.8").unwrap();
+        assert!(tic_intl[0].contains("25% packet loss"));
+    }
+
+    #[test]
+    fn mtr_defaults_to_8_8_8_8_when_only_flags_passed() {
+        let healthy = test_call_with_fault(GroundTruthFault::Wifi24GhzOrVpnBottleneck);
+        let lines = run_cli_command(Rank::Tier2, 4, Some(&healthy), &[], "mtr --report").unwrap();
+        let last_hop = &lines[5];
+        assert!(last_hop.contains("8.8.8.8"));
+        assert!(!last_hop.contains("--report"));
     }
 
     #[test]
