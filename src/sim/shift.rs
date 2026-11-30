@@ -3,8 +3,8 @@ use crate::sim::diagnostics::{
     nms_port_reset, nms_switch_profile, run_cli_command, tr069_ping_diagnostic, tr069_reboot,
 };
 use crate::sim::models::{
-    ActionError, ActiveCall, AgentProfile, BreakKind, CtiState, DelayedConsequence, DialogueEffect,
-    DslProfile, EvidenceTag, ShiftKpis, SimEvent, Skill, ZabbixProblem,
+    ActionError, ActiveCall, AgentProfile, BreakKind, Cra195Risk, CtiState, DelayedConsequence,
+    DialogueEffect, DslProfile, EvidenceTag, ShiftKpis, SimEvent, Skill, ZabbixProblem,
 };
 use crate::sim::resolution::{evaluate_resolution, spend_skill_point};
 use crate::sim::state_machine::{AcwSubmission, CtiTrigger, transition_cti};
@@ -139,6 +139,20 @@ impl ShiftEngine {
     }
 
     fn finalize_shift_end(&mut self, events: &mut Vec<SimEvent>) {
+        if self.profile.nerves <= 0 || self.profile.cra_195_risk == Cra195Risk::Audit {
+            self.kpis.qa_score = (self.kpis.qa_score - 10).clamp(0, 100);
+            let reason = match (
+                self.profile.nerves <= 0,
+                self.profile.cra_195_risk == Cra195Risk::Audit,
+            ) {
+                (true, true) => "0% nerves burnout and CRA 195 Audit",
+                (true, false) => "early termination at 0% nerves",
+                (false, true) => "CRA 195 Audit status",
+                (false, false) => unreachable!(),
+            };
+            self.shift_notices
+                .push(format!("Shift-end QA penalty (-10): {reason}."));
+        }
         if self.kpis.calls_handled > 0 {
             if let Some(next_rank) = self.profile.eligible_promotion(&self.kpis) {
                 self.profile.rank = next_rank;
@@ -187,14 +201,14 @@ impl ShiftEngine {
                         _ => {}
                     }
                 } else if self.cti == CtiState::Ready {
-                    if let Some(next_call) = self.queue.pop_front() {
+                    if self.shift_expired() {
+                        self.cti = transition_cti(self.cti, CtiTrigger::ShiftClockExpired, true)?;
+                        self.finalize_shift_end(&mut events);
+                    } else if let Some(next_call) = self.queue.pop_front() {
                         let cid = next_call.call_id.clone();
                         self.active_call = Some(next_call);
                         self.cti = transition_cti(self.cti, CtiTrigger::InboundRing, false)?;
                         events.push(SimEvent::CallRinging(cid));
-                    } else if self.shift_expired() {
-                        self.cti = transition_cti(self.cti, CtiTrigger::ShiftClockExpired, true)?;
-                        self.finalize_shift_end(&mut events);
                     }
                 }
                 if self.shift_elapsed_secs >= self.shift_duration_secs
@@ -971,5 +985,88 @@ mod tests {
                 .linked_zabbix_id
                 .is_none()
         );
+    }
+
+    #[test]
+    fn nerves_zero_ends_shift_before_popping_next_call_and_penalizes_qa() {
+        let mut profile = AgentProfile::new();
+        profile.nerves = 0;
+        let mut engine = ShiftEngine::new(
+            profile,
+            vec![make_simple_call("CALL-1"), make_simple_call("CALL-2")],
+            vec![],
+            vec![],
+        );
+
+        let evs = engine.apply(SimAction::Tick { paused: false }).unwrap();
+        assert_eq!(engine.cti, CtiState::ShiftEnded);
+        assert!(engine.active_call.is_none());
+        assert_eq!(engine.queue.len(), 2);
+        assert_eq!(engine.kpis.qa_score, 90);
+        assert!(
+            engine
+                .shift_notices
+                .iter()
+                .any(|n| n.contains("Shift-end QA penalty (-10)"))
+        );
+        assert_eq!(evs, vec![SimEvent::ShiftFinished]);
+    }
+
+    #[test]
+    fn cra_195_audit_penalizes_shift_end_qa_and_blocks_marginal_promotion() {
+        let mut profile = AgentProfile::new();
+        profile.xp = 200;
+        profile.cra_195_risk = Cra195Risk::Audit;
+        // Start with QA 78 so after +2 FCR (80) and -10 Audit penalty (70), wait: Trainee gate is 70;
+        // set QA to 72 -> +2 FCR = 74 -> -10 Audit penalty = 64 (< 70 gate), preventing promotion.
+        let mut call = make_simple_call("CALL-1");
+        call.identity_verified = true;
+        call.remote_fix_applied = true;
+        let mut engine = ShiftEngine::new(profile, vec![call], vec![], vec![]);
+        engine.kpis.qa_score = 72;
+        engine.apply(SimAction::Tick { paused: false }).unwrap();
+        engine.apply(SimAction::Answer).unwrap();
+        engine.apply(SimAction::Hangup).unwrap();
+        let evs = engine
+            .apply(SimAction::SubmitAcw(AcwSubmission {
+                category: TicketCategory::AuthPppoe,
+                root_cause: RootCauseCode::AuthCredentialsOrLock,
+                disposition: Disposition::ResolvedIbsng,
+                linked_zabbix_id: None,
+                note: "Resolved ghost lock".into(),
+            }))
+            .unwrap();
+        assert_eq!(engine.cti, CtiState::ShiftEnded);
+        assert_eq!(engine.kpis.qa_score, 64);
+        assert_eq!(engine.profile.rank, Rank::Trainee);
+        assert!(!evs.iter().any(|e| matches!(e, SimEvent::Promoted(_))));
+        assert!(
+            engine
+                .shift_notices
+                .iter()
+                .any(|n| n.contains("CRA 195 Audit"))
+        );
+    }
+
+    #[test]
+    fn submit_acw_extends_multiple_delayed_consequences() {
+        let mut call = make_simple_call("CALL-PORT");
+        call.truth = GroundTruthFault::PortReleaseSlaDelay;
+        call.auth_violation_recorded = true;
+        call.evidence.insert(EvidenceTag::LineMetricsInspected);
+        let mut engine = ShiftEngine::new(AgentProfile::new(), vec![call], vec![], vec![]);
+        engine.apply(SimAction::Tick { paused: false }).unwrap();
+        engine.apply(SimAction::Answer).unwrap();
+        engine.apply(SimAction::Hangup).unwrap();
+        engine
+            .apply(SimAction::SubmitAcw(AcwSubmission {
+                category: TicketCategory::PortRelease195,
+                root_cause: RootCauseCode::ExternalFiberCut,
+                disposition: Disposition::DispatchFieldTech,
+                linked_zabbix_id: None,
+                note: "Wrong dispatch without verify".into(),
+            }))
+            .unwrap();
+        assert_eq!(engine.pending_consequences.len(), 3);
     }
 }

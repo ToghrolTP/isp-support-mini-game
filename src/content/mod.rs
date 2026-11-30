@@ -57,7 +57,7 @@ mod tests {
             .iter()
             .find(|p| p.rank == Rank::Tier1)
             .expect("Rank::Tier1 pack must exist");
-        assert_eq!(rank2_pack.cases.len(), 7);
+        assert_eq!(rank2_pack.cases.len(), 9);
         let rank2_calls: Vec<ActiveCall> = rank2_pack
             .cases
             .iter()
@@ -79,6 +79,16 @@ mod tests {
             rank2_calls
                 .iter()
                 .any(|c| c.truth == GroundTruthFault::CgnatRemoteAccessMismatch)
+        );
+        assert!(
+            rank2_calls
+                .iter()
+                .any(|c| c.truth == GroundTruthFault::FiberDropCutOutside)
+        );
+        assert!(
+            rank2_calls
+                .iter()
+                .any(|c| c.truth == GroundTruthFault::TdLteSectorCongestion)
         );
 
         let (queue, zabbix) = build_shift_queue(Rank::NocEnterprise, 2, 99, 12);
@@ -157,5 +167,126 @@ mod tests {
         let mut bad_status = tic_tpl.clone();
         bad_status.status = "UnknownStatus".into();
         assert!(scenarios::build_call_from_template(&bad_status, 7004).is_err());
+    }
+
+    fn fault_key(truth: &GroundTruthFault) -> &'static str {
+        match truth {
+            GroundTruthFault::WrongPppoePassword => "WrongPppoePassword",
+            GroundTruthFault::GhostSessionLock => "GhostSessionLock",
+            GroundTruthFault::QuotaExhaustedWalledGarden => "QuotaExhaustedWalledGarden",
+            GroundTruthFault::HomeSplitterOrPosNoise => "HomeSplitterOrPosNoise",
+            GroundTruthFault::DeadLandline20117 => "DeadLandline20117",
+            GroundTruthFault::Wifi24GhzOrVpnBottleneck => "Wifi24GhzOrVpnBottleneck",
+            GroundTruthFault::FiberPatchCordLooseOrBent => "FiberPatchCordLooseOrBent",
+            GroundTruthFault::FiberCustomerPowerOutageDyingGasp => {
+                "FiberCustomerPowerOutageDyingGasp"
+            }
+            GroundTruthFault::FiberDropCutOutside => "FiberDropCutOutside",
+            GroundTruthFault::TdLteBadPlacement => "TdLteBadPlacement",
+            GroundTruthFault::TdLteSectorCongestion => "TdLteSectorCongestion",
+            GroundTruthFault::Mtu1500Fragmentation => "Mtu1500Fragmentation",
+            GroundTruthFault::CgnatRemoteAccessMismatch => "CgnatRemoteAccessMismatch",
+            GroundTruthFault::PortReleaseSlaDelay => "PortReleaseSlaDelay",
+            GroundTruthFault::UnstableCopperNoisyForFastPath => "UnstableCopperNoisyForFastPath",
+            GroundTruthFault::VoipSipAlgOneWayAudio => "VoipSipAlgOneWayAudio",
+            GroundTruthFault::VoipAuth403OrTimeout408 => "VoipAuth403OrTimeout408",
+            GroundTruthFault::MokhaberatMdfJumperFault => "MokhaberatMdfJumperFault",
+            GroundTruthFault::RegionalZabbixOutage { .. } => "RegionalZabbixOutage",
+            GroundTruthFault::TicInternationalTransitLoss => "TicInternationalTransitLoss",
+            GroundTruthFault::PtPAlignmentOrNv2Mismatch => "PtPAlignmentOrNv2Mismatch",
+            GroundTruthFault::BgpPeerMisconfigOrDown => "BgpPeerMisconfigOrDown",
+        }
+    }
+
+    #[test]
+    fn all_22_ground_truth_faults_are_covered_and_deescalate_avoids_double_boost() {
+        use crate::sim::models::{AgentProfile, OntDownCause};
+        use crate::sim::{ShiftEngine, SimAction};
+        use std::collections::BTreeSet;
+
+        let packs = load_embedded_packs().unwrap();
+        let mut covered = BTreeSet::new();
+        let mut calls = Vec::new();
+        let mut uid = 9000;
+        for pack in &packs {
+            for tpl in &pack.cases {
+                let call = scenarios::build_call_from_template(tpl, uid).unwrap();
+                uid += 1;
+                covered.insert(fault_key(&call.truth));
+                calls.push(call);
+            }
+        }
+        assert_eq!(
+            covered.len(),
+            22,
+            "Expected all 22 GroundTruthFault variants covered, got: {covered:?}"
+        );
+
+        let wrong_pw = calls
+            .iter()
+            .find(|c| c.truth == GroundTruthFault::WrongPppoePassword)
+            .unwrap();
+        assert_eq!(wrong_pw.tr069.external_ip, "0.0.0.0");
+
+        let ptp = calls
+            .iter()
+            .find(|c| c.truth == GroundTruthFault::PtPAlignmentOrNv2Mismatch)
+            .unwrap();
+        assert!(matches!(
+            &ptp.subscriber.topology,
+            AccessTopology::EnterprisePtP { pop_site, .. } if pop_site == "POP-East"
+        ));
+        assert!(matches!(
+            ptp.nms,
+            AccessNmsState::PtP {
+                ccq_rx_pct,
+                nv2_cell_radius_km,
+                ..
+            } if ccq_rx_pct < 60 && nv2_cell_radius_km < 10
+        ));
+
+        let fiber_cut = calls
+            .iter()
+            .find(|c| c.truth == GroundTruthFault::FiberDropCutOutside)
+            .unwrap();
+        assert!(matches!(
+            fiber_cut.nms,
+            AccessNmsState::Fiber {
+                last_down_cause: OntDownCause::Los,
+                run_online: false,
+                ..
+            }
+        ));
+
+        let tdlte_cong = calls
+            .iter()
+            .find(|c| c.truth == GroundTruthFault::TdLteSectorCongestion)
+            .unwrap();
+        assert!(matches!(
+            tdlte_cong.nms,
+            AccessNmsState::TdLte {
+                sector_load_pct,
+                rsrp_dbm,
+                ..
+            } if sector_load_pct >= 90 && rsrp_dbm > -90
+        ));
+
+        // Verify DeescalateMood option has patience_delta == 0 and gives +20 (not +40) total
+        let mut sample = calls[0].clone();
+        sample.patience = 50;
+        let empathy_opt = sample
+            .available_options
+            .iter()
+            .find(|o| o.action_effect == DialogueEffect::DeescalateMood)
+            .unwrap();
+        assert_eq!(empathy_opt.patience_delta, 0);
+
+        let mut profile = AgentProfile::new();
+        profile.stats.empathy = 3;
+        let mut engine = ShiftEngine::new(profile, vec![sample], vec![], vec![]);
+        engine.apply(SimAction::Tick { paused: false }).unwrap();
+        engine.apply(SimAction::Answer).unwrap();
+        engine.apply(SimAction::SelectDialogue(1)).unwrap();
+        assert_eq!(engine.active_call.as_ref().unwrap().patience, 70);
     }
 }

@@ -156,14 +156,27 @@ pub fn build_call_from_template(tpl: &CaseTemplate, uid: u32) -> Result<ActiveCa
                 bias_ma: 12,
             }
         }
-        AccessTopology::TdLte { cell_id, band, .. } => AccessNmsState::TdLte {
-            cell_id: cell_id.clone(),
-            band: band.clone(),
-            rsrp_dbm: -107,
-            rsrq_db: -16,
-            sinr_db: -1,
-            sector_load_pct: 62,
-        },
+        AccessTopology::TdLte { cell_id, band, .. } => {
+            if truth == GroundTruthFault::TdLteSectorCongestion {
+                AccessNmsState::TdLte {
+                    cell_id: cell_id.clone(),
+                    band: band.clone(),
+                    rsrp_dbm: -82,
+                    rsrq_db: -11,
+                    sinr_db: 14,
+                    sector_load_pct: 96,
+                }
+            } else {
+                AccessNmsState::TdLte {
+                    cell_id: cell_id.clone(),
+                    band: band.clone(),
+                    rsrp_dbm: -107,
+                    rsrq_db: -16,
+                    sinr_db: -1,
+                    sector_load_pct: 62,
+                }
+            }
+        }
         AccessTopology::EnterprisePtP { .. } => {
             if truth == GroundTruthFault::PtPAlignmentOrNv2Mismatch {
                 AccessNmsState::PtP {
@@ -277,7 +290,7 @@ pub fn build_call_from_template(tpl: &CaseTemplate, uid: u32) -> Result<ActiveCa
             required_skill: Some((Skill::Empathy, 2)),
             action_effect: DialogueEffect::DeescalateMood,
             customer_reply: "Alright, sorry for yelling—please just help fix it.".into(),
-            patience_delta: 20,
+            patience_delta: 0,
         },
         DialogueOption {
             id: "leds".into(),
